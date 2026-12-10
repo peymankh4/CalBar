@@ -202,8 +202,123 @@ final class CalBarCoreTests: XCTestCase {
         XCTAssertEqual(alerts.count, 1)
         XCTAssertEqual(alerts[0].title, "Standup")
         XCTAssertEqual(alerts[0].fireDate, now.addingTimeInterval(20 * 60))
-        XCTAssertEqual(alerts[0].meetingURL, meetURL)
-        XCTAssertEqual(alerts[0].meetingProviderName, "Google Meet")
+        XCTAssertTrue(alerts[0].hasMeetingLink)
+    }
+
+    func testRejectsNonMeetingNativeZoomAndAmbiguousURLs() {
+        let maliciousInputs = [
+            "zoommtg://example.invalid/not-a-meeting?canary=1",
+            "zoommtg:///join?confno=1234567890",
+            "zoommtg://user@zoom.us/join?confno=1234567890",
+            "http://meet.google.com/abc-defg-hij",
+            "http://zoom.us/j/1234567890",
+            "https://meet.google.com@evil.example/abc-defg-hij",
+            "https://meet.google.com/../abc-defg-hij",
+            "https://zoom.us.evil.example/j/1234567890",
+            "https://zoom.us:8443/j/1234567890",
+            "https://zoom.us/not-a-meeting"
+        ]
+
+        for input in maliciousInputs {
+            XCTAssertNil(
+                MeetingLinkDetector.detect(url: nil, location: nil, notes: input),
+                "Expected rejection for: \(input)"
+            )
+        }
+    }
+
+    func testValidNativeZoomURIConvertsToCanonicalHTTPS() {
+        let link = MeetingLinkDetector.detect(
+            url: nil,
+            location: nil,
+            notes: "zoommtg://us05web.zoom.us/join?confno=81234567890&pwd=Secret123"
+        )
+        XCTAssertEqual(link?.provider, .zoom)
+        XCTAssertEqual(link?.url.absoluteString, "https://us05web.zoom.us/j/81234567890?pwd=Secret123")
+    }
+
+    func testNoisyEventWith48AlarmsCannotDisplaceLaterEvent() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // 48 distinct alarms on an earlier event
+        let spamAlarms = (1...48).map { idx in
+            EventAlarmInfo(relativeOffset: TimeInterval(-(idx * 120)))
+        }
+        let noisyEvent = CalendarEventItem(
+            id: "noisy",
+            eventIdentifier: "noisy",
+            title: "Noisy Invitation",
+            startDate: now.addingTimeInterval(3 * 3600),
+            endDate: now.addingTimeInterval(4 * 3600),
+            isAllDay: false,
+            calendarID: "work",
+            calendarTitle: "Work",
+            calendarColor: .defaultBlue,
+            alarms: spamAlarms
+        )
+
+        let legitimateLater = CalendarEventItem(
+            id: "legit",
+            eventIdentifier: "legit",
+            title: "Legitimate Later Meeting",
+            startDate: now.addingTimeInterval(5 * 3600),
+            endDate: now.addingTimeInterval(6 * 3600),
+            isAllDay: false,
+            calendarID: "work",
+            calendarTitle: "Work",
+            calendarColor: .defaultBlue,
+            alarms: [
+                EventAlarmInfo(relativeOffset: -900),
+                EventAlarmInfo(relativeOffset: -300)
+            ]
+        )
+
+        let planned = AlertPlanBuilder.buildUpcomingAlerts(events: [noisyEvent, legitimateLater], now: now)
+        let noisyCount = planned.filter { $0.eventID == "noisy" }.count
+        let legitCount = planned.filter { $0.eventID == "legit" }.count
+
+        XCTAssertEqual(noisyCount, 3, "Noisy event should be capped at 3 alarms")
+        XCTAssertEqual(legitCount, 2, "Later legitimate event must keep both of its reminders")
+    }
+
+    @MainActor
+    func testNotificationBodyTapOpensDetailsAndRespectsRevocation() async {
+        let scheduler = AlertScheduler()
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let event = CalendarEventItem(
+            id: "ev-1",
+            eventIdentifier: "ev-1",
+            title: "Sync",
+            startDate: now.addingTimeInterval(600),
+            endDate: now.addingTimeInterval(2400),
+            isAllDay: false,
+            calendarID: "work",
+            calendarTitle: "Work",
+            calendarColor: .defaultBlue,
+            meetingLink: MeetingLink(url: URL(string: "https://meet.google.com/abc-defg-hij")!, provider: .googleMeet)
+        )
+
+        var openedDetailID: String?
+        var authorized = true
+        scheduler.canActOnAlerts = { authorized }
+        scheduler.resolveAuthorizedEvent = { id in id == "ev-1" ? event : nil }
+        scheduler.onOpenEventDetails = { ev in openedDetailID = ev.id }
+
+        // Body tap while authorized opens event details (not meeting URL)
+        await scheduler.handleNotificationAction(
+            actionIdentifier: "com.apple.UNNotificationDefaultActionIdentifier",
+            eventID: "ev-1"
+        )
+        XCTAssertEqual(openedDetailID, "ev-1")
+
+        // After revocation, interaction does nothing
+        openedDetailID = nil
+        authorized = false
+        await scheduler.handleNotificationAction(
+            actionIdentifier: "com.apple.UNNotificationDefaultActionIdentifier",
+            eventID: "ev-1"
+        )
+        XCTAssertNil(openedDetailID)
     }
 
     func testAppleCalendarDeepLinkUsesCalendarItemIdentifierAndUTCDate() {

@@ -291,14 +291,17 @@ public enum AgendaBuilder {
 
         let dateSubtitleFormatter = DateFormatter()
         dateSubtitleFormatter.calendar = calendar
+        dateSubtitleFormatter.timeZone = calendar.timeZone
         dateSubtitleFormatter.dateFormat = "EEE, MMM d"
 
         let weekdayFormatter = DateFormatter()
         weekdayFormatter.calendar = calendar
+        weekdayFormatter.timeZone = calendar.timeZone
         weekdayFormatter.dateFormat = "EEEE"
 
         let idFormatter = DateFormatter()
         idFormatter.calendar = calendar
+        idFormatter.timeZone = calendar.timeZone
         idFormatter.dateFormat = "yyyy-MM-dd"
 
         return (0..<3).compactMap { offset -> DaySection? in

@@ -17,17 +17,23 @@ final class CalBarAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
         let args = CommandLine.arguments
-        let isDemo = args.contains("--demo")
-        store = CalendarStore(demoMode: isDemo)
-
         if let screenshotIdx = args.firstIndex(of: "--screenshot"), screenshotIdx + 1 < args.count {
+            // Screenshot helper is debug-only and strictly uses demo fixtures — never real Calendar data.
+            store = CalendarStore(demoMode: true)
             let outputPath = args[screenshotIdx + 1]
             let darkMode = args.contains("--dark")
             renderPopoverScreenshot(to: outputPath, darkMode: darkMode)
             NSApplication.shared.terminate(nil)
             return
         }
+        let isDemo = args.contains("--demo")
+        store = CalendarStore(demoMode: isDemo)
+        #else
+        let isDemo = false
+        store = CalendarStore(demoMode: false)
+        #endif
 
         menuBarController = MenuBarController(store: store)
 
@@ -39,6 +45,7 @@ final class CalBarAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    #if DEBUG
     private func renderPopoverScreenshot(to path: String, darkMode: Bool) {
         let contentView = PopoverContentView(store: store) {}
             .preferredColorScheme(darkMode ? .dark : .light)
@@ -66,4 +73,5 @@ final class CalBarAppDelegate: NSObject, NSApplicationDelegate {
             try? data.write(to: URL(fileURLWithPath: path))
         }
     }
+    #endif
 }

@@ -148,8 +148,13 @@ SWIFT
 iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 rm -rf "$(dirname "$ICONSET_DIR")"
 
-echo "Signing $APP_BUNDLE (ad-hoc)..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+echo "Signing $APP_BUNDLE (Hardened Runtime, identity: $SIGN_IDENTITY)..."
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  codesign --force --deep --options runtime --sign - "$APP_BUNDLE"
+else
+  codesign --force --deep --timestamp --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+fi
 
 if [[ "$INSTALL" == "true" ]]; then
   mkdir -p "$HOME/Applications"

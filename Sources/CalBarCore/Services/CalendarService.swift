@@ -96,14 +96,38 @@ public final class CalendarStore: ObservableObject {
         self.alertsEnabled = UserDefaults.standard.object(forKey: Keys.alertsEnabled) as? Bool ?? true
 
         alertScheduler.configure()
+        alertScheduler.canActOnAlerts = { [weak self] in
+            guard let self else { return false }
+            if !self.demoMode {
+                self.updateAuthState()
+            }
+            return self.authState == .authorized && self.alertsEnabled
+        }
+        alertScheduler.resolveAuthorizedEvent = { [weak self] eventID in
+            guard let self else { return nil }
+            if !self.demoMode {
+                self.updateAuthState()
+                guard self.authState == .authorized else { return nil }
+            }
+            guard let event = self.events.first(where: { $0.id == eventID }) else { return nil }
+            guard !event.isDeclined, !self.hiddenCalendarIDs.contains(event.calendarID) else { return nil }
+            return event
+        }
+        alertScheduler.onOpenEventDetails = { [weak self] event in
+            self?.openAppleCalendar(event: event)
+        }
 
         if demoMode {
+            #if DEBUG
             loadDemoData()
+            #endif
         } else {
             updateAuthState()
             observeEventStoreChanges()
             if authState == .authorized {
                 reloadEvents()
+            } else {
+                syncAlerts()
             }
         }
 
@@ -122,7 +146,9 @@ public final class CalendarStore: ObservableObject {
 
     public func requestCalendarAccess() async {
         guard !demoMode else {
+            #if DEBUG
             loadDemoData()
+            #endif
             return
         }
         do {
@@ -130,9 +156,12 @@ public final class CalendarStore: ObservableObject {
             updateAuthState()
             if granted {
                 reloadEvents()
+            } else {
+                syncAlerts()
             }
         } catch {
             updateAuthState()
+            syncAlerts()
         }
     }
 
@@ -166,7 +195,9 @@ public final class CalendarStore: ObservableObject {
 
     public func reloadEvents() {
         if demoMode {
+            #if DEBUG
             loadDemoData()
+            #endif
             return
         }
         updateAuthState()
@@ -174,6 +205,7 @@ public final class CalendarStore: ObservableObject {
             calendars = []
             events = []
             refreshDerivedState()
+            syncAlerts()
             return
         }
 
@@ -240,8 +272,10 @@ public final class CalendarStore: ObservableObject {
     }
 
     public func syncAlerts() {
+        let shouldArm = alertsEnabled && authState == .authorized
+        let currentEvents = shouldArm ? events : []
         Task {
-            await alertScheduler.syncAlerts(for: events, enabled: alertsEnabled, now: Date())
+            await alertScheduler.syncAlerts(for: currentEvents, enabled: shouldArm, now: Date())
             await alertScheduler.refreshAuthorizationStatus()
             self.armedAlertCount = alertScheduler.armedCount
             self.notificationPermission = alertScheduler.permissionState
@@ -395,6 +429,7 @@ public final class CalendarStore: ObservableObject {
         )
     }
 
+    #if DEBUG
     private func loadDemoData() {
         authState = .authorized
         let currentDate = Date()
@@ -405,7 +440,7 @@ public final class CalendarStore: ObservableObject {
         calendars = [
             CalendarInfo(id: "work", title: "Work", sourceTitle: "iCloud", color: .defaultBlue),
             CalendarInfo(id: "personal", title: "Personal", sourceTitle: "iCloud", color: .notionGreen),
-            CalendarInfo(id: "team", title: "Team Offsite", sourceTitle: "Google", color: .notionPurple)
+            CalendarInfo(id: "team", title: "Team", sourceTitle: "Google", color: .notionPurple)
         ]
 
         let tomorrowStart = cal.date(byAdding: .day, value: 1, to: todayStart)!
@@ -415,12 +450,12 @@ public final class CalendarStore: ObservableObject {
             CalendarEventItem(
                 id: "demo-allday",
                 eventIdentifier: "demo-allday",
-                title: "London Offsite Week",
+                title: "Design Sprint",
                 startDate: todayStart,
                 endDate: tomorrowStart,
                 isAllDay: true,
                 calendarID: "team",
-                calendarTitle: "Team Offsite",
+                calendarTitle: "Team",
                 calendarColor: .notionPurple
             ),
             CalendarEventItem(
@@ -439,7 +474,7 @@ public final class CalendarStore: ObservableObject {
             CalendarEventItem(
                 id: "demo-next",
                 eventIdentifier: "demo-next",
-                title: "Voice & Multimodal Sync",
+                title: "Weekly Product Sync",
                 startDate: currentDate.addingTimeInterval(8 * 60),
                 endDate: currentDate.addingTimeInterval(38 * 60),
                 isAllDay: false,
@@ -447,23 +482,23 @@ public final class CalendarStore: ObservableObject {
                 calendarTitle: "Work",
                 calendarColor: .defaultBlue,
                 location: "Google Meet",
-                notes: "Discuss MX API milestones and London hiring.",
+                notes: "Review quarterly roadmap milestones and upcoming releases.",
                 meetingLink: MeetingLink(url: URL(string: "https://meet.google.com/xyz-uvwx-rst")!, provider: .googleMeet),
                 alarms: [EventAlarmInfo(relativeOffset: -600), EventAlarmInfo(relativeOffset: 0)],
                 attendees: [
-                    AttendeeInfo(id: "a1", name: "Brady Murphy", email: "brady@perplexity.ai", status: .accepted, isCurrentUser: false),
-                    AttendeeInfo(id: "a2", name: "Alejandro Garcia", email: "alejandro@perplexity.ai", status: .accepted, isCurrentUser: false)
+                    AttendeeInfo(id: "a1", name: "Alex Rivera", email: "alex@example.com", status: .accepted, isCurrentUser: false),
+                    AttendeeInfo(id: "a2", name: "Sam Taylor", email: "sam@example.com", status: .accepted, isCurrentUser: false)
                 ]
             ),
             CalendarEventItem(
                 id: "demo-later",
                 eventIdentifier: "demo-later",
-                title: "Design Review: Keyframe Mac",
+                title: "Frontend Design Review",
                 startDate: currentDate.addingTimeInterval(95 * 60),
                 endDate: currentDate.addingTimeInterval(140 * 60),
                 isAllDay: false,
                 calendarID: "team",
-                calendarTitle: "Team Offsite",
+                calendarTitle: "Team",
                 calendarColor: .notionPurple,
                 location: "Zoom",
                 meetingLink: MeetingLink(url: URL(string: "https://us05web.zoom.us/j/1234567890")!, provider: .zoom),
@@ -472,20 +507,20 @@ public final class CalendarStore: ObservableObject {
             CalendarEventItem(
                 id: "demo-tom-1",
                 eventIdentifier: "demo-tom-1",
-                title: "1:1 with Jon",
+                title: "1:1 Check-in",
                 startDate: cal.date(byAdding: .hour, value: 10, to: tomorrowStart)!,
                 endDate: cal.date(byAdding: .minute, value: 30, to: cal.date(byAdding: .hour, value: 10, to: tomorrowStart)!)!,
                 isAllDay: false,
                 calendarID: "work",
                 calendarTitle: "Work",
                 calendarColor: .defaultBlue,
-                meetingLink: MeetingLink(url: URL(string: "https://meet.google.com/jon-sync-123")!, provider: .googleMeet),
+                meetingLink: MeetingLink(url: URL(string: "https://meet.google.com/def-ghij-klm")!, provider: .googleMeet),
                 alarms: [EventAlarmInfo(relativeOffset: -600)]
             ),
             CalendarEventItem(
                 id: "demo-tom-2",
                 eventIdentifier: "demo-tom-2",
-                title: "Candidate Technical Deep Dive",
+                title: "Architecture Workshop",
                 startDate: cal.date(byAdding: .hour, value: 14, to: tomorrowStart)!,
                 endDate: cal.date(byAdding: .hour, value: 15, to: tomorrowStart)!,
                 isAllDay: false,
@@ -498,14 +533,14 @@ public final class CalendarStore: ObservableObject {
             CalendarEventItem(
                 id: "demo-day3-1",
                 eventIdentifier: "demo-day3-1",
-                title: "Arsenal Matchday",
-                startDate: cal.date(byAdding: .hour, value: 15, to: day3Start)!,
-                endDate: cal.date(byAdding: .hour, value: 17, to: day3Start)!,
+                title: "Weekend Hike",
+                startDate: cal.date(byAdding: .hour, value: 10, to: day3Start)!,
+                endDate: cal.date(byAdding: .hour, value: 12, to: day3Start)!,
                 isAllDay: false,
                 calendarID: "personal",
                 calendarTitle: "Personal",
                 calendarColor: .notionGreen,
-                location: "Emirates Stadium",
+                location: "Greenwich Park",
                 alarms: [EventAlarmInfo(relativeOffset: -3600)]
             )
         ]
@@ -514,4 +549,5 @@ public final class CalendarStore: ObservableObject {
         armedAlertCount = 5
         refreshDerivedState()
     }
+    #endif
 }

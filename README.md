@@ -19,7 +19,7 @@ A native macOS menu bar calendar app inspired by Notion Calendar, powered direct
 
 Download the latest `CalBar-*.dmg` from [GitHub Releases](https://github.com/peymankh4/CalBar/releases), open it, and drag **CalBar** into **Applications**.
 
-> Because release builds are ad-hoc signed without Apple notarization, macOS Gatekeeper may ask you to confirm on first launch (Right-click **CalBar.app** → **Open**, or run `xattr -cr /Applications/CalBar.app`).
+> Release builds are signed with Hardened Runtime enabled. To publish Gatekeeper-notarized releases from CI, configure `DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_P12_PASSWORD`, `DEVELOPER_ID_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` in repository secrets.
 
 ## Build & Install from Source
 

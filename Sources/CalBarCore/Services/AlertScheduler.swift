@@ -9,8 +9,7 @@ public struct ScheduledEventAlert: Equatable, Sendable {
     public let subtitle: String
     public let body: String
     public let fireDate: Date
-    public let meetingURL: URL?
-    public let meetingProviderName: String?
+    public let hasMeetingLink: Bool
 
     public init(
         identifier: String,
@@ -19,8 +18,7 @@ public struct ScheduledEventAlert: Equatable, Sendable {
         subtitle: String,
         body: String,
         fireDate: Date,
-        meetingURL: URL?,
-        meetingProviderName: String?
+        hasMeetingLink: Bool
     ) {
         self.identifier = identifier
         self.eventID = eventID
@@ -28,38 +26,63 @@ public struct ScheduledEventAlert: Equatable, Sendable {
         self.subtitle = subtitle
         self.body = body
         self.fireDate = fireDate
-        self.meetingURL = meetingURL
-        self.meetingProviderName = meetingProviderName
+        self.hasMeetingLink = hasMeetingLink
     }
 }
 
 public enum AlertPlanBuilder {
-    public static let identifierPrefix = "calbar-alarm-"
+    public static let managedPrefix = "calbar-"
+    public static let alarmPrefix = "calbar-alarm-"
+    public static let snoozePrefix = "calbar-snooze-"
 
-    /// Computes upcoming alerts strictly from each event's Apple Calendar alarms (`EKAlarm`).
+    /// Computes upcoming alerts strictly from each event's Apple Calendar alarms (`EKAlarm`),
+    /// with per-event deduplication, per-event caps, and round-robin slot allocation so one
+    /// noisy event cannot starve reminders for other events.
     public static func buildUpcomingAlerts(
         events: [CalendarEventItem],
         now: Date,
         horizonDays: Int = 3,
-        maxAlerts: Int = 48
+        maxAlerts: Int = 48,
+        maxAlarmsPerEvent: Int = 3,
+        minAlarmSpacingSeconds: TimeInterval = 60
     ) -> [ScheduledEventAlert] {
+        guard maxAlerts > 0, maxAlarmsPerEvent > 0 else { return [] }
         let horizonEnd = now.addingTimeInterval(TimeInterval(horizonDays) * 86400)
-        var planned: [ScheduledEventAlert] = []
-        var seenIDs = Set<String>()
 
-        let timeFormatter = DateFormatter()
-        timeFormatter.dateFormat = "HH:mm"
+        var perEventBuckets: [[ScheduledEventAlert]] = []
 
         for event in events where !event.isDeclined {
             guard !event.alarms.isEmpty else { continue }
 
-            for (index, alarm) in event.alarms.enumerated() {
-                guard let fireDate = alarm.triggerDate(for: event.startDate) else { continue }
-                guard fireDate > now.addingTimeInterval(1), fireDate <= horizonEnd else { continue }
+            // Gather all valid future trigger dates for this event
+            let futureDates = event.alarms
+                .compactMap { $0.triggerDate(for: event.startDate) }
+                .filter { $0 > now.addingTimeInterval(1) && $0 <= horizonEnd }
+                .sorted()
 
+            guard !futureDates.isEmpty else { continue }
+
+            // Deduplicate closely spaced alarms (keeping the one closer to start when within minAlarmSpacingSeconds)
+            var deduped: [Date] = []
+            for fireDate in futureDates {
+                if let last = deduped.last, fireDate.timeIntervalSince(last) < minAlarmSpacingSeconds {
+                    deduped[deduped.count - 1] = fireDate
+                } else {
+                    deduped.append(fireDate)
+                }
+            }
+
+            // Cap alarms per event, prioritizing the ones closest to the event start
+            let cappedDates: [Date]
+            if deduped.count > maxAlarmsPerEvent {
+                cappedDates = Array(deduped.suffix(maxAlarmsPerEvent))
+            } else {
+                cappedDates = deduped
+            }
+
+            let bucket: [ScheduledEventAlert] = cappedDates.enumerated().map { index, fireDate in
                 let timestampKey = Int(fireDate.timeIntervalSince1970)
-                let id = "\(identifierPrefix)\(event.eventIdentifier)-\(timestampKey)-\(index)"
-                guard seenIDs.insert(id).inserted else { continue }
+                let id = "\(alarmPrefix)\(event.eventIdentifier)-\(timestampKey)-\(index)"
 
                 let subtitle: String
                 if event.isAllDay {
@@ -81,25 +104,44 @@ public enum AlertPlanBuilder {
                 }
                 bodyParts.append(event.calendarTitle)
 
-                planned.append(
-                    ScheduledEventAlert(
-                        identifier: id,
-                        eventID: event.id,
-                        title: event.title,
-                        subtitle: subtitle,
-                        body: bodyParts.joined(separator: " · "),
-                        fireDate: fireDate,
-                        meetingURL: event.meetingLink?.url,
-                        meetingProviderName: event.meetingLink?.provider.displayName
-                    )
+                return ScheduledEventAlert(
+                    identifier: id,
+                    eventID: event.id,
+                    title: event.title,
+                    subtitle: subtitle,
+                    body: bodyParts.joined(separator: " · "),
+                    fireDate: fireDate,
+                    hasMeetingLink: event.meetingLink != nil
                 )
+            }
+
+            if !bucket.isEmpty {
+                perEventBuckets.append(bucket)
             }
         }
 
-        return planned
-            .sorted { $0.fireDate < $1.fireDate }
-            .prefix(maxAlerts)
-            .map { $0 }
+        // Order event buckets by their earliest upcoming alert
+        perEventBuckets.sort { ($0.first?.fireDate ?? .distantFuture) < ($1.first?.fireDate ?? .distantFuture) }
+
+        // Round-robin allocation across events so every event gets at least one slot before any event gets a 2nd/3rd
+        var selected: [ScheduledEventAlert] = []
+        var seenIDs = Set<String>()
+
+        for round in 0..<maxAlarmsPerEvent {
+            for bucket in perEventBuckets {
+                guard selected.count < maxAlerts else { break }
+                guard round < bucket.count else { continue }
+                let alert = bucket[round]
+                if seenIDs.insert(alert.identifier).inserted {
+                    selected.append(alert)
+                }
+            }
+            if selected.count >= maxAlerts {
+                break
+            }
+        }
+
+        return selected.sorted { $0.fireDate < $1.fireDate }
     }
 }
 
@@ -119,6 +161,11 @@ public final class AlertScheduler: NSObject, UNUserNotificationCenterDelegate {
 
     public private(set) var permissionState: NotificationPermissionState = .unknown
     public private(set) var armedCount: Int = 0
+
+    /// Live revalidation hooks supplied by CalendarStore so notifications never trust stale userInfo URLs.
+    public var canActOnAlerts: (() -> Bool)?
+    public var resolveAuthorizedEvent: ((String) -> CalendarEventItem?)?
+    public var onOpenEventDetails: ((CalendarEventItem) -> Void)?
 
     private var isBundledApp: Bool {
         Bundle.main.bundleIdentifier != nil && Bundle.main.bundlePath.hasSuffix(".app")
@@ -201,23 +248,43 @@ public final class AlertScheduler: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// Removes all CalBar-managed pending (including snoozed) and delivered notifications.
+    public func clearAllManagedNotifications() async {
+        guard isBundledApp else {
+            armedCount = 0
+            return
+        }
+        let center = UNUserNotificationCenter.current()
+
+        let pending = await center.pendingNotificationRequests()
+        let pendingIDs = pending
+            .map(\.identifier)
+            .filter { $0.hasPrefix(AlertPlanBuilder.managedPrefix) }
+        if !pendingIDs.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: pendingIDs)
+        }
+
+        let delivered = await center.deliveredNotifications()
+        let deliveredIDs = delivered
+            .map { $0.request.identifier }
+            .filter { $0.hasPrefix(AlertPlanBuilder.managedPrefix) }
+        if !deliveredIDs.isEmpty {
+            center.removeDeliveredNotifications(withIdentifiers: deliveredIDs)
+        }
+
+        armedCount = 0
+    }
+
     public func syncAlerts(for events: [CalendarEventItem], enabled: Bool, now: Date = Date()) async {
         guard isBundledApp else {
             armedCount = 0
             return
         }
 
-        let center = UNUserNotificationCenter.current()
-        let pending = await center.pendingNotificationRequests()
-        let existingCalBarIDs = pending
-            .map(\.identifier)
-            .filter { $0.hasPrefix(AlertPlanBuilder.identifierPrefix) }
+        // Always purge stale alarms, snoozes, and delivered reminders before rescheduling
+        await clearAllManagedNotifications()
 
-        if !existingCalBarIDs.isEmpty {
-            center.removePendingNotificationRequests(withIdentifiers: existingCalBarIDs)
-        }
-
-        guard enabled else {
+        guard enabled, !events.isEmpty else {
             armedCount = 0
             return
         }
@@ -231,6 +298,7 @@ public final class AlertScheduler: NSObject, UNUserNotificationCenterDelegate {
             return
         }
 
+        let center = UNUserNotificationCenter.current()
         let alerts = AlertPlanBuilder.buildUpcomingAlerts(events: events, now: now)
         var scheduled = 0
 
@@ -241,19 +309,11 @@ public final class AlertScheduler: NSObject, UNUserNotificationCenterDelegate {
             content.body = alert.body
             content.sound = .default
             content.interruptionLevel = .timeSensitive
-
-            if let meetingURL = alert.meetingURL {
-                content.categoryIdentifier = Self.categoryWithMeeting
-                content.userInfo = [
-                    "meetingURL": meetingURL.absoluteString,
-                    "eventTitle": alert.title
-                ]
-            } else {
-                content.categoryIdentifier = Self.categoryPlain
-                content.userInfo = [
-                    "eventTitle": alert.title
-                ]
-            }
+            content.categoryIdentifier = alert.hasMeetingLink ? Self.categoryWithMeeting : Self.categoryPlain
+            // Store only the event occurrence ID; never store raw URLs or passcodes in userInfo.
+            content.userInfo = [
+                "eventID": alert.eventID
+            ]
 
             let components = Calendar.current.dateComponents(
                 [.year, .month, .day, .hour, .minute, .second],
@@ -300,6 +360,49 @@ public final class AlertScheduler: NSObject, UNUserNotificationCenterDelegate {
         try? await UNUserNotificationCenter.current().add(request)
     }
 
+    /// Evaluates a notification response against live authorized state.
+    public func handleNotificationAction(actionIdentifier: String, eventID: String?) async {
+        guard let eventID, !eventID.isEmpty else { return }
+        guard canActOnAlerts?() == true else {
+            await clearAllManagedNotifications()
+            return
+        }
+        guard let event = resolveAuthorizedEvent?(eventID) else {
+            return
+        }
+
+        switch actionIdentifier {
+        case Self.actionJoinMeeting:
+            // Explicit Join action only: revalidate URL through MeetingLinkDetector before opening
+            if let link = event.meetingLink,
+               let validated = MeetingLinkDetector.validate(urlString: link.url.absoluteString) {
+                NSWorkspace.shared.open(validated.url)
+            }
+        case UNNotificationDefaultActionIdentifier:
+            // Tapping the notification body opens event details rather than dispatching a meeting URI
+            onOpenEventDetails?(event)
+        case Self.actionSnooze:
+            guard isBundledApp else { return }
+            let snoozeContent = UNMutableNotificationContent()
+            snoozeContent.title = event.title
+            snoozeContent.subtitle = "Snoozed · \(event.timeRangeString())"
+            snoozeContent.body = event.calendarTitle
+            snoozeContent.sound = .default
+            snoozeContent.categoryIdentifier = event.meetingLink != nil ? Self.categoryWithMeeting : Self.categoryPlain
+            snoozeContent.userInfo = ["eventID": event.id]
+
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 5 * 60, repeats: false)
+            let req = UNNotificationRequest(
+                identifier: "\(AlertPlanBuilder.snoozePrefix)\(UUID().uuidString)",
+                content: snoozeContent,
+                trigger: trigger
+            )
+            try? await UNUserNotificationCenter.current().add(req)
+        default:
+            break
+        }
+    }
+
     // MARK: - UNUserNotificationCenterDelegate
 
     nonisolated public func userNotificationCenter(
@@ -313,39 +416,8 @@ public final class AlertScheduler: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let userInfo = response.notification.request.content.userInfo
-        let meetingURLString = userInfo["meetingURL"] as? String
-        let title = response.notification.request.content.title
-        let subtitle = response.notification.request.content.subtitle
-        let body = response.notification.request.content.body
-        let category = response.notification.request.content.categoryIdentifier
-
-        switch response.actionIdentifier {
-        case Self.actionJoinMeeting, UNNotificationDefaultActionIdentifier:
-            if let urlStr = meetingURLString, let url = URL(string: urlStr) {
-                _ = await MainActor.run {
-                    NSWorkspace.shared.open(url)
-                }
-            }
-        case Self.actionSnooze:
-            let snoozeContent = UNMutableNotificationContent()
-            snoozeContent.title = title
-            snoozeContent.subtitle = "Snoozed · \(subtitle)"
-            snoozeContent.body = body
-            snoozeContent.sound = .default
-            snoozeContent.categoryIdentifier = category
-            if let meetingURLString {
-                snoozeContent.userInfo = ["meetingURL": meetingURLString, "eventTitle": title]
-            }
-            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 5 * 60, repeats: false)
-            let req = UNNotificationRequest(
-                identifier: "calbar-snooze-\(UUID().uuidString)",
-                content: snoozeContent,
-                trigger: trigger
-            )
-            try? await center.add(req)
-        default:
-            break
-        }
+        let eventID = response.notification.request.content.userInfo["eventID"] as? String
+        let actionID = response.actionIdentifier
+        await handleNotificationAction(actionIdentifier: actionID, eventID: eventID)
     }
 }
