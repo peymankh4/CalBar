@@ -177,7 +177,7 @@ struct PopoverContentView: View {
                     HStack(spacing: 6) {
                         ForEach(section.allDayEvents) { event in
                             AllDayChipView(event: event) {
-                                store.openAppleCalendar(at: event.startDate)
+                                store.openAppleCalendar(event: event)
                             }
                         }
                     }
@@ -212,7 +212,7 @@ struct PopoverContentView: View {
                                 }
                             },
                             onOpenInCalendar: {
-                                store.openAppleCalendar(at: event.startDate)
+                                store.openAppleCalendar(event: event)
                             }
                         )
                     }

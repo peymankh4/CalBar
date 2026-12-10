@@ -256,13 +256,10 @@ public final class CalendarStore: ObservableObject {
         }
     }
 
-    public func openAppleCalendar(at date: Date? = nil) {
-        if let date {
-            let interval = Int(date.timeIntervalSinceReferenceDate)
-            if let url = URL(string: "ical://ekevent/\(interval)") {
-                NSWorkspace.shared.open(url)
-                return
-            }
+    public func openAppleCalendar(event: CalendarEventItem? = nil) {
+        if let url = event?.appleCalendarDeepLinkURL {
+            NSWorkspace.shared.open(url)
+            return
         }
         if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iCal") {
             NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration())
@@ -377,6 +374,7 @@ public final class CalendarStore: ObservableObject {
         return CalendarEventItem(
             id: occurrenceID,
             eventIdentifier: eventID,
+            calendarItemIdentifier: ek.calendarItemIdentifier,
             title: ek.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? ek.title! : "(No title)",
             startDate: start,
             endDate: end,

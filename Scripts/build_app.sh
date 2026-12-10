@@ -3,22 +3,43 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="CalBar"
-BUILD_DIR="$ROOT_DIR/.build/release"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 INSTALL=false
+UNIVERSAL=false
+APP_VERSION=""
 
-for arg in "$@"; do
-  if [[ "$arg" == "--install" ]]; then
-    INSTALL=true
-  fi
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --install)
+      INSTALL=true
+      shift
+      ;;
+    --universal)
+      UNIVERSAL=true
+      shift
+      ;;
+    --version)
+      APP_VERSION="${2#v}"
+      shift 2
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
 done
 
 echo "Building $APP_NAME (release)..."
 cd "$ROOT_DIR"
-swift build -c release
+if [[ "$UNIVERSAL" == "true" ]]; then
+  swift build -c release --arch arm64 --arch x86_64
+  BIN_PATH="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/$APP_NAME"
+else
+  swift build -c release
+  BIN_PATH="$(swift build -c release --show-bin-path)/$APP_NAME"
+fi
 
-BIN_PATH="$(swift build -c release --show-bin-path)/$APP_NAME"
 if [[ ! -x "$BIN_PATH" ]]; then
   echo "Error: Built binary not found at $BIN_PATH" >&2
   exit 1
@@ -30,6 +51,9 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 cp "$ROOT_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+if [[ -n "$APP_VERSION" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$APP_BUNDLE/Contents/Info.plist"
+fi
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 
 # Generate crisp AppIcon.icns

@@ -15,7 +15,13 @@ A native macOS menu bar calendar app inspired by Notion Calendar, powered direct
 - macOS 14.0 (Sonoma) or later
 - Swift 6 / Xcode toolchain (to build from source)
 
-## Build & Install
+## Download
+
+Download the latest `CalBar-*.dmg` from [GitHub Releases](https://github.com/peymankh4/CalBar/releases), open it, and drag **CalBar** into **Applications**.
+
+> Because release builds are ad-hoc signed without Apple notarization, macOS Gatekeeper may ask you to confirm on first launch (Right-click **CalBar.app** → **Open**, or run `xattr -cr /Applications/CalBar.app`).
+
+## Build & Install from Source
 
 ```bash
 # Run unit tests
@@ -23,6 +29,9 @@ swift test
 
 # Build CalBar.app and install to ~/Applications/CalBar.app
 ./Scripts/build_app.sh --install
+
+# Or package a distributable DMG (dist/CalBar-1.0.0.dmg)
+./Scripts/build_dmg.sh --version 1.0.0
 
 # Launch
 open ~/Applications/CalBar.app

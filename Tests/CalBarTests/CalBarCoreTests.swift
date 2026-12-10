@@ -206,6 +206,29 @@ final class CalBarCoreTests: XCTestCase {
         XCTAssertEqual(alerts[0].meetingProviderName, "Google Meet")
     }
 
+    func testAppleCalendarDeepLinkUsesCalendarItemIdentifierAndUTCDate() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let start = cal.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 15, minute: 30, second: 0))!
+        let event = CalendarEventItem(
+            id: "occ-1",
+            eventIdentifier: "EV-ID-999",
+            calendarItemIdentifier: "ITEM-UUID-1234",
+            title: "Design Review",
+            startDate: start,
+            endDate: start.addingTimeInterval(1800),
+            isAllDay: false,
+            calendarID: "work",
+            calendarTitle: "Work",
+            calendarColor: .defaultBlue
+        )
+
+        XCTAssertEqual(
+            event.appleCalendarDeepLinkURL?.absoluteString,
+            "ical://ekevent/20261210T153000Z/ITEM-UUID-1234?method=show&options=more"
+        )
+    }
+
     // MARK: - Helpers
 
     private func makeEvent(

@@ -130,6 +130,7 @@ public struct AttendeeInfo: Identifiable, Equatable, Hashable, Sendable {
 public struct CalendarEventItem: Identifiable, Equatable, Hashable, Sendable {
     public let id: String
     public let eventIdentifier: String
+    public let calendarItemIdentifier: String
     public let title: String
     public let startDate: Date
     public let endDate: Date
@@ -151,6 +152,7 @@ public struct CalendarEventItem: Identifiable, Equatable, Hashable, Sendable {
     public init(
         id: String,
         eventIdentifier: String,
+        calendarItemIdentifier: String = "",
         title: String,
         startDate: Date,
         endDate: Date,
@@ -171,6 +173,7 @@ public struct CalendarEventItem: Identifiable, Equatable, Hashable, Sendable {
     ) {
         self.id = id
         self.eventIdentifier = eventIdentifier
+        self.calendarItemIdentifier = calendarItemIdentifier.isEmpty ? eventIdentifier : calendarItemIdentifier
         self.title = title
         self.startDate = startDate
         self.endDate = endDate
@@ -224,6 +227,19 @@ public struct CalendarEventItem: Identifiable, Equatable, Hashable, Sendable {
         formatter.locale = locale
         formatter.dateFormat = "HH:mm"
         return "\(formatter.string(from: startDate)) – \(formatter.string(from: endDate))"
+    }
+
+    /// Deep link that opens this exact event (and its inspector) in Apple Calendar on macOS.
+    public var appleCalendarDeepLinkURL: URL? {
+        guard !calendarItemIdentifier.isEmpty else { return nil }
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        let dateToken = formatter.string(from: startDate)
+        let encodedID = calendarItemIdentifier.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? calendarItemIdentifier
+        return URL(string: "ical://ekevent/\(dateToken)/\(encodedID)?method=show&options=more")
     }
 }
 
