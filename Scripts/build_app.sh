@@ -149,11 +149,12 @@ iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 rm -rf "$(dirname "$ICONSET_DIR")"
 
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+ENTITLEMENTS_PATH="$ROOT_DIR/Resources/CalBar.entitlements"
 echo "Signing $APP_BUNDLE (Hardened Runtime, identity: $SIGN_IDENTITY)..."
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
-  codesign --force --deep --options runtime --sign - "$APP_BUNDLE"
+  codesign --force --deep --options runtime --entitlements "$ENTITLEMENTS_PATH" --sign - "$APP_BUNDLE"
 else
-  codesign --force --deep --timestamp --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+  codesign --force --deep --timestamp --options runtime --entitlements "$ENTITLEMENTS_PATH" --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 fi
 
 if [[ "$INSTALL" == "true" ]]; then
